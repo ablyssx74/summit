@@ -9,10 +9,21 @@
 // Haiku's runtime_loader (src/system/runtime_loader/elf_tls.cpp) keeps a generation counter per thread that starts at 0, which is the
 // prime suspect.
 //
-// Use it with LD_PRELOAD (the summit-gl launcher does). It changes nothing else.
+// A second workaround, for Haiku itself: some builds (seen on hrev60493; not on hrev60419) report MSG_CTRUNC, "control data
+// lost", for every Unix socket message that carries no descriptor. WebKit takes that for a broken connection, its web and
+// network processes quit, and every page "crashed". The library first tries a message of its own: only where the system
+// does this is the flag taken off, and only when the caller had room for descriptors and none came. On a system without
+// the fault (RenkuOS, other Haiku builds) recvmsg() is passed through as it is.
+//
+// Use it with LD_PRELOAD (the "Summit GPU" launcher does). It changes nothing else.
+#include <errno.h>
 #include <pthread.h>
 #include <dlfcn.h>
 #include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/uio.h>
+#include <unistd.h>
 
 static thread_local volatile int tlsfix_touch;
 
@@ -43,4 +54,45 @@ extern "C" int pthread_create(pthread_t *thread, const pthread_attr_t *attr, voi
     s->fn = fn;
     s->arg = arg;
     return real(thread, attr, trampoline, s);
+}
+
+typedef ssize_t (*recvmsg_fn)(int, struct msghdr *, int);
+
+// whether this system flags a message without descriptors as having lost control data: tried once, on a pair of its own
+static bool reports_false_truncation(recvmsg_fn real)
+{
+    const int saved = errno;
+    bool faulty = false;
+    int ends[2];
+    if (socketpair(AF_UNIX, SOCK_SEQPACKET, 0, ends) == 0) {
+        char byte = 0;
+        if (send(ends[0], &byte, 1, MSG_NOSIGNAL) == 1) {
+            char control[CMSG_SPACE(sizeof(int) * 4)];
+            struct iovec data = { &byte, 1 };
+            struct msghdr message;
+            memset(&message, 0, sizeof(message));
+            message.msg_iov = &data;
+            message.msg_iovlen = 1;
+            message.msg_control = control;
+            message.msg_controllen = sizeof(control);
+            faulty = real(ends[1], &message, MSG_DONTWAIT) == 1 && message.msg_controllen == 0
+                && (message.msg_flags & MSG_CTRUNC) != 0;
+        }
+        close(ends[0]);
+        close(ends[1]);
+    }
+    errno = saved;
+    return faulty;
+}
+
+extern "C" ssize_t recvmsg(int socket, struct msghdr *message, int flags)
+{
+    static const recvmsg_fn real = (recvmsg_fn)dlsym(RTLD_NEXT, "recvmsg");
+    static const bool faulty = reports_false_truncation(real);
+
+    const size_t room = faulty && message != NULL ? message->msg_controllen : 0;
+    const ssize_t result = real(socket, message, flags);
+    if (result >= 0 && room >= CMSG_SPACE(sizeof(int) * 4) && message->msg_controllen == 0)
+        message->msg_flags &= ~MSG_CTRUNC;
+    return result;
 }

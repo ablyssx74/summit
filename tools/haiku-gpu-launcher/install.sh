@@ -5,7 +5,7 @@ cd "$(dirname "$0")"
 LIBDIR=/boot/home/config/non-packaged/lib
 BINDIR=/boot/home/config/non-packaged/bin
 mkdir -p "$LIBDIR" "$BINDIR"
-g++ -O2 -fPIC -shared -o "$LIBDIR/libsummit_tlsfix.so" tlsfix.cpp -lroot
+g++ -O2 -fPIC -shared -o "$LIBDIR/libsummit_tlsfix.so" tlsfix.cpp -lroot -lnetwork
 cp -f summit-gl "$BINDIR/summit-gl"
 chmod 755 "$BINDIR/summit-gl"
 echo "installed $LIBDIR/libsummit_tlsfix.so and $BINDIR/summit-gl"
